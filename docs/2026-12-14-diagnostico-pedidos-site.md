@@ -109,7 +109,7 @@ Não é falha técnica de gravação, de pagamento, de RLS nem de deploy. O pedi
 
 ## Correção aplicada (14/12/2026) — impressão automática e alerta dos pedidos do site
 
-Autorizada pelo item 2. Publicada na `main`. O commit está registrado no fim desta seção.
+Autorizada pelo item 2. Publicada na `main` no commit `8785bc2`.
 
 ### O que mudou
 
