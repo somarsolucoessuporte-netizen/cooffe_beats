@@ -97,12 +97,12 @@ export async function impressoraLocal(): Promise<{ existe: boolean; pronta: bool
   }
 }
 
-export async function imprimirCupomSite(p: PedidoSiteCupom): Promise<{ ok: boolean; erro?: string }> {
+async function enviarParaImpressora(cupom: Record<string, unknown>): Promise<{ ok: boolean; erro?: string }> {
   try {
     const r = await fetch(`${SERVIDOR}/print`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(montarCupomSite(p)),
+      body: JSON.stringify(cupom),
       signal: AbortSignal.timeout(8000),
     });
     const d = (await r.json()) as { success?: boolean };
@@ -111,4 +111,38 @@ export async function imprimirCupomSite(p: PedidoSiteCupom): Promise<{ ok: boole
   } catch (e) {
     return { ok: false, erro: `Impressora do D2 Mini não respondeu (${e instanceof Error ? e.message : "erro"})` };
   }
+}
+
+export function imprimirCupomSite(p: PedidoSiteCupom): Promise<{ ok: boolean; erro?: string }> {
+  return enviarParaImpressora(montarCupomSite(p));
+}
+
+// Quebra em linhas de 32 colunas (largura do papel do D2 Mini) sem cortar palavras
+function quebrar(texto: string, largura = 32): string[] {
+  const linhas: string[] = [];
+  for (const paragrafo of texto.split("\n")) {
+    let atual = "";
+    for (const palavra of paragrafo.split(/\s+/).filter(Boolean)) {
+      if (!atual) atual = palavra;
+      else if ((atual + " " + palavra).length <= largura) atual += " " + palavra;
+      else { linhas.push(atual); atual = palavra; }
+    }
+    linhas.push(atual);
+  }
+  return linhas;
+}
+
+/**
+ * Aviso para a equipe pelo mesmo print server. O app imprime rótulos fixos
+ * ("VIA", "Pedido:", "Cliente:", "TOTAL"): o texto vai no campo de várias linhas.
+ */
+export function imprimirAvisoEquipe(a: { titulo: string; texto: string }): Promise<{ ok: boolean; erro?: string }> {
+  return enviarParaImpressora({
+    via:          ascii("AVISO DA EQUIPE"),
+    origem:       "",
+    numeroPedido: ascii(a.titulo),
+    nomeCliente:  ascii(["equipe do balcao", "", ...quebrar(a.texto)].join("\n")),
+    itens:        [],
+    total:        0,
+  });
 }

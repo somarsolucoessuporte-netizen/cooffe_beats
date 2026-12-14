@@ -602,3 +602,24 @@ model InventarioItem {
 
   @@map("inventario_itens")
 }
+
+// Aviso para a equipe: impresso uma vez no D2 Mini e mostrado em popup (components/equipe/AlertaPedidosSite.tsx)
+model AvisoEquipe {
+  id                   String    @id @default(cuid())
+  empresaId            String
+  titulo               String
+  texto                String
+  exibirEm             DateTime
+  expiraEm             DateTime
+  imprimir             Boolean   @default(true)
+  impressoEm           DateTime?
+  impressaoReservadaEm DateTime?
+  impressaoErro        String?
+  impressaoErroEm      DateTime?
+  okEm                 DateTime?
+  okPor                String?
+  criadoEm             DateTime  @default(now())
+
+  @@index([empresaId, exibirEm])
+  @@map("avisos_equipe")
+}

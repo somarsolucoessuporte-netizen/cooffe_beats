@@ -71,7 +71,8 @@ export async function autorizarEquipe(): Promise<Equipe | null> {
 /** Pedidos do site que ainda precisam de impressão ou de "Visto". */
 export async function listarPendentes(empresaId: string) {
   const desde = new Date(Date.now() - JANELA_HORAS * 60 * 60 * 1000);
-  const [config, pedidos] = await Promise.all([
+  const agora = new Date();
+  const [config, pedidos, avisos] = await Promise.all([
     prisma.configuracao.findUnique({
       where:  { empresaId },
       select: { pedidoSiteImprimir: true, pedidoSiteAlerta: true },
@@ -110,12 +111,20 @@ export async function listarPendentes(empresaId: string) {
         },
       },
     }),
+    // Avisos para a equipe já liberados e ainda válidos (impressão única + popup com OK)
+    prisma.avisoEquipe.findMany({
+      where:   { empresaId, exibirEm: { lte: agora }, expiraEm: { gt: agora } },
+      orderBy: { exibirEm: "asc" },
+      take:    5,
+      select:  { id: true, titulo: true, texto: true, exibirEm: true, imprimir: true, impressoEm: true, impressaoErro: true, okEm: true },
+    }),
   ]);
 
   return {
     empresaId,
     imprimir: config?.pedidoSiteImprimir ?? true,
     alerta:   config?.pedidoSiteAlerta ?? true,
+    avisos,
     pedidos:  pedidos.map((p) => ({
       ...p,
       total: Number(p.total),

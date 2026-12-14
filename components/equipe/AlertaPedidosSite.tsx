@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { usePathname, useRouter } from "next/navigation";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "@/lib/supabase-web";
-import { imprimirCupomSite, impressoraLocal, moeda, type PedidoSiteCupom } from "@/lib/pedido-site-cupom";
+import { imprimirAvisoEquipe, imprimirCupomSite, impressoraLocal, moeda, type PedidoSiteCupom } from "@/lib/pedido-site-cupom";
 
 /**
  * Pedidos do site nas telas da equipe (painel e totem do balcão):
@@ -26,7 +26,14 @@ type PedidoPendente = PedidoSiteCupom & {
   alertaVistoEm: string | null;
 };
 
-type Estado = { empresaId: string; imprimir: boolean; alerta: boolean; pedidos: PedidoPendente[] };
+type AvisoEquipe = {
+  id: string; titulo: string; texto: string; exibirEm: string;
+  imprimir: boolean; impressoEm: string | null; impressaoErro: string | null; okEm: string | null;
+};
+
+type Estado = { empresaId: string; imprimir: boolean; alerta: boolean; pedidos: PedidoPendente[]; avisos: AvisoEquipe[] };
+
+const CHAVE_AVISO_OK = "cb-aviso-equipe-ok:";
 
 const ATRASO_NAO_IMPRESSO_MS = 2 * 60 * 1000;
 const SOM_INTERVALO_MS = 30_000;
@@ -118,6 +125,7 @@ export default function AlertaPedidosSite({
   const [somBloqueado, setSomBloqueado] = useState(false);
   const [enviando, setEnviando] = useState<string | null>(null);
   const [agora, setAgora] = useState(() => Date.now());
+  const [avisosFechados, setAvisosFechados] = useState<Set<string>>(() => new Set());
 
   const aparelhoRegistrado = useRef(false);
   const processando = useRef(false);
@@ -248,6 +256,53 @@ export default function AlertaPedidosSite({
     if (estado?.imprimir) void processarFila(estado.pedidos);
   }, [estado, processarFila]);
 
+  // Avisos para a equipe: impressão única no D2 Mini (mesma reserva atômica dos pedidos do site)
+  const imprimindoAviso = useRef(false);
+  useEffect(() => {
+    const fila = (estado?.avisos ?? []).filter(
+      (a) => a.imprimir && !a.impressoEm && Date.now() - (ultimaFalha.current.get(a.id) ?? 0) > ESPERA_APOS_FALHA_MS,
+    );
+    if (fila.length === 0 || imprimindoAviso.current) return;
+    imprimindoAviso.current = true;
+    void (async () => {
+      let mudou = false;
+      try {
+        const imp = await verificarImpressora();
+        if (!imp.existe) return;
+        for (const a of fila) {
+          const reserva = await postJson(`/api/avisos-equipe/${a.id}/impressao`, { acao: "reservar" });
+          if (!reserva.ok || reserva.data?.reservado !== true) continue;
+          mudou = true;
+          const res = imp.pronta ? await imprimirAvisoEquipe(a) : { ok: false, erro: "Impressora interna do D2 Mini desconectada" };
+          if (res.ok) await postJson(`/api/avisos-equipe/${a.id}/impressao`, { acao: "concluir" });
+          else {
+            ultimaFalha.current.set(a.id, Date.now());
+            impressora.current = null;
+            await postJson(`/api/avisos-equipe/${a.id}/impressao`, { acao: "falhar", erro: res.erro });
+          }
+        }
+      } finally {
+        imprimindoAviso.current = false;
+        if (mudou) void carregar();
+      }
+    })();
+  }, [estado, verificarImpressora, carregar]);
+
+  // Popup do aviso: cada aparelho fecha o seu com "OK" (guardado no navegador)
+  const avisosAbertos = useMemo(() => {
+    if (typeof window === "undefined") return [];
+    return (estado?.avisos ?? []).filter((a) => {
+      if (avisosFechados.has(a.id)) return false;
+      try { return !window.localStorage.getItem(CHAVE_AVISO_OK + a.id); } catch { return true; }
+    });
+  }, [estado, avisosFechados]);
+
+  const fecharAviso = useCallback((id: string) => {
+    try { window.localStorage.setItem(CHAVE_AVISO_OK + id, new Date().toISOString()); } catch { /* modo privado */ }
+    setAvisosFechados((prev) => new Set(prev).add(id));
+    void postJson(`/api/avisos-equipe/${id}/ok`);
+  }, []);
+
   // ── Alerta ──
   const novos = useMemo(
     () => (estado?.alerta ? estado.pedidos.filter((p) => !p.alertaVistoEm && ["RECEBIDO", "EM_PREPARO", "PRONTO"].includes(p.status)) : []),
@@ -333,6 +388,20 @@ export default function AlertaPedidosSite({
   return (
     <PedidosSiteContext.Provider value={contexto}>
       {children}
+      {avisosAbertos.length > 0 && (
+        <div className="fixed inset-0 z-[2147482999] flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white text-zinc-900 shadow-2xl p-6 flex flex-col gap-4" role="dialog" aria-modal="true">
+            <p className="text-lg font-extrabold">{avisosAbertos[0].titulo}</p>
+            <p className="text-base whitespace-pre-line leading-relaxed">{avisosAbertos[0].texto}</p>
+            <button
+              onClick={() => fecharAviso(avisosAbertos[0].id)}
+              className="self-end bg-zinc-900 text-white font-extrabold text-base px-8 py-3 rounded-xl active:scale-95"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
       {alertaAtivo && (
         <div className="pointer-events-none fixed inset-x-0 top-0 z-[2147483000] flex justify-center p-3">
           <div className="pointer-events-auto w-full max-w-xl flex flex-col gap-2" role="alert" aria-live="assertive">
