@@ -140,6 +140,15 @@ model Pedido {
   pago                Boolean  @default(false)
   pagamentoAntecipado Boolean  @default(false)
 
+  // Pedido do site: impressão automática no balcão e alerta da equipe
+  impressoEm           DateTime?
+  impressaoReservadaEm DateTime?
+  impressaoErro        String?
+  impressaoErroEm      DateTime?
+  reimpressaoEm        DateTime?
+  alertaVistoEm        DateTime?
+  alertaVistoPor       String?
+
   empresa    Empresa     @relation(fields: [empresaId], references: [id])
   atendente  Usuario?    @relation("PedidoAtendente", fields: [atendenteId], references: [id])
   caixa      Caixa?      @relation(fields: [caixaId], references: [id])
@@ -272,6 +281,10 @@ model Configuracao {
   sumupMerchantCode  String?
   sumupAffiliateKey  String?
   sumupOnlineAtivo   Boolean @default(false)
+
+  // Pedidos do site: impressão automática no D2 Mini e alerta sonoro da equipe
+  pedidoSiteImprimir Boolean @default(true)
+  pedidoSiteAlerta   Boolean @default(true)
 
   empresa Empresa @relation(fields: [empresaId], references: [id])
 

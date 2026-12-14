@@ -45,6 +45,8 @@ export async function PUT(req: Request) {
       mensagemEspera:    body.mensagemEspera    ?? undefined,
       tempoMedioMinutos: body.tempoMedioMinutos != null ? Number(body.tempoMedioMinutos) : undefined,
       prefixoSenha:      body.prefixoSenha      ?? undefined,
+      pedidoSiteImprimir: typeof body.pedidoSiteImprimir === "boolean" ? body.pedidoSiteImprimir : undefined,
+      pedidoSiteAlerta:   typeof body.pedidoSiteAlerta   === "boolean" ? body.pedidoSiteAlerta   : undefined,
     },
     create: {
       empresaId,

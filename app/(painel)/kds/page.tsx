@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useSession } from "next-auth/react";
 import { supabase } from "@/lib/supabase";
 import { calcularTempoDecorrido } from "@/lib/utils";
 import { imprimirComanda } from "@/lib/imprimir-comanda";
-import { printCupom } from "@/lib/sunmi-print";
+import { usePedidosSite } from "@/components/equipe/AlertaPedidosSite";
 
 interface ItemAdicional {
   adicional: { nome: string };
@@ -65,31 +65,8 @@ export default function KDS() {
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
   const [tick, setTick] = useState(0);
   const [caixaFechado, setCaixaFechado] = useState<boolean | null>(null);
-  const [falhaImpressao, setFalhaImpressao] = useState<string | null>(null);
-  const impressosRef = useRef<Set<string>>(new Set());
-
-  // Impressão automática de pedido online pago (MP/SumUp aprovado → pedido:novo com pagamentoAntecipado).
-  // O webhook roda na Vercel e não alcança o localhost:9100 do Sunmi: quem imprime é este KDS,
-  // pelo print server local. Em aparelho sem print server a chamada só falha e avisa na tela.
-  const imprimirAutomatico = useCallback(async (pedido: Pedido) => {
-    if (impressosRef.current.has(pedido.id)) return;
-    impressosRef.current.add(pedido.id);
-    const resultado = await printCupom({
-      numeroPedido: pedido.senha,
-      itens: pedido.itens.map((item) => {
-        const adds = (item.adicionais ?? []).map((a) => a.adicional.nome);
-        return {
-          nome:       adds.length > 0 ? `${item.produto.nome} + ${adds.join(", ")}` : item.produto.nome,
-          quantidade: item.quantidade,
-          observacao: item.observacao ?? undefined,
-        };
-      }),
-      total: 0,
-      via: "COZINHA",
-      origem: pedido.origem,
-    });
-    if (!resultado.success) setFalhaImpressao(pedido.senha);
-  }, []);
+  // Pedido do site: impressão e alerta ficam em AlertaPedidosSite (todas as telas da equipe)
+  const { naoImpresso, erroImpressao } = usePedidosSite();
 
   useEffect(() => {
     fetch("/api/caixa/status")
@@ -130,9 +107,6 @@ export default function KDS() {
       .on("broadcast", { event: "pedido:novo" }, ({ payload }) => {
         const novo = payload as Pedido;
         if (!["RECEBIDO", "EM_PREPARO"].includes(novo.status)) return;
-        if (novo.pagamentoAntecipado && (novo.origem === "APP" || novo.origem === "WHATSAPP")) {
-          imprimirAutomatico(novo);
-        }
         setPedidos((prev) => (prev.some((p) => p.id === novo.id) ? prev.map((p) => (p.id === novo.id ? novo : p)) : [novo, ...prev]));
       })
       .on("broadcast", { event: "pedido:atualizado" }, ({ payload }) => {
@@ -152,7 +126,7 @@ export default function KDS() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [empresaId, imprimirAutomatico]);
+  }, [empresaId]);
 
   const atualizarStatus = useCallback(async (pedidoId: string, status: string) => {
     await fetch(`/api/pedidos/${pedidoId}/status`, {
@@ -173,16 +147,6 @@ export default function KDS() {
           </p>
         </div>
         <div className="flex items-center gap-4">
-          {falhaImpressao && (
-            <button
-              onClick={() => setFalhaImpressao(null)}
-              className="flex items-center gap-2 bg-red-500/20 border border-red-400/40
-                         text-red-300 text-sm font-medium px-4 py-2 rounded-xl hover:bg-red-500/30 transition-all"
-              title="Fechar aviso"
-            >
-              🖨️ Impressão automática falhou ({falhaImpressao}) — use o botão 🖨️ ✕
-            </button>
-          )}
           {caixaFechado && (
             <a
               href="/caixa"
@@ -209,7 +173,7 @@ export default function KDS() {
             {pedidos.map((pedido) => (
               <div
                 key={`${pedido.id}-${tick}`}
-                className={`border-2 rounded-2xl p-5 flex flex-col gap-4 ${corCard(pedido)}`}
+                className={`border-2 rounded-2xl p-5 flex flex-col gap-4 ${corCard(pedido)} ${naoImpresso(pedido.id) ? "ring-4 ring-yellow-400" : ""}`}
               >
                 {/* Badges: pedido online, pagamento em dinheiro e/ou confirmado manualmente */}
                 {(pedido.origem === "APP" || pedido.pagamento?.metodo === "DINHEIRO" || pedido.pagamento?.confirmadoManualmente) && (
@@ -217,6 +181,14 @@ export default function KDS() {
                     {pedido.origem === "APP" && (
                       <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400">
                         📱 Online
+                      </span>
+                    )}
+                    {naoImpresso(pedido.id) && (
+                      <span
+                        className="text-xs font-extrabold px-2 py-0.5 rounded-full bg-yellow-400 text-zinc-900"
+                        title={erroImpressao(pedido.id) ?? "Nenhum aparelho com impressora imprimiu este pedido"}
+                      >
+                        ⚠ NÃO IMPRESSO
                       </span>
                     )}
                     {pedido.pago && (

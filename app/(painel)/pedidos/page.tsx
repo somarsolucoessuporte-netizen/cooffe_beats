@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import { useSession } from "next-auth/react";
 import { supabase } from "@/lib/supabase";
 import { calcularTempoDecorrido, formatarMoeda } from "@/lib/utils";
+import { usePedidosSite } from "@/components/equipe/AlertaPedidosSite";
 import { CaixaFechadoTela, LinhaSemConciliacao, imprimirFechamento, useFecharCaixa, type CaixaFechado } from "@/components/painel/FechamentoCaixa";
 
 interface ItemPedido {
@@ -95,6 +96,21 @@ export default function Pedidos() {
 
   // --- Pedidos ---
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
+  const { naoImpresso, erroImpressao, atualizar: atualizarPedidosSite } = usePedidosSite();
+  const [reimpressao, setReimpressao] = useState<Record<string, string>>({});
+
+  // Pedido do site: limpa a marca de impresso e o D2 Mini imprime nova via na próxima verificação
+  const reimprimir = useCallback(async (pedidoId: string) => {
+    setReimpressao((r) => ({ ...r, [pedidoId]: "Enviando…" }));
+    try {
+      const res = await fetch(`/api/pedidos-site/${pedidoId}/reimprimir`, { method: "POST" });
+      const d = await res.json();
+      setReimpressao((r) => ({ ...r, [pedidoId]: d.ok ? "Nova via pedida ao D2 Mini" : (d.error ?? "Erro ao pedir nova via") }));
+      atualizarPedidosSite();
+    } catch {
+      setReimpressao((r) => ({ ...r, [pedidoId]: "Sem conexão" }));
+    }
+  }, [atualizarPedidosSite]);
 
   const verificarCaixa = useCallback(async () => {
     try {
@@ -275,7 +291,7 @@ export default function Pedidos() {
                 {pedidosDaColuna(col.status).map((pedido) => (
                   <div
                     key={pedido.id}
-                    className="bg-zinc-900 border border-zinc-700 rounded-xl p-4 flex flex-col gap-3"
+                    className={`bg-zinc-900 border rounded-xl p-4 flex flex-col gap-3 ${naoImpresso(pedido.id) ? "border-yellow-400 ring-2 ring-yellow-400" : "border-zinc-700"}`}
                   >
                     <div className="flex items-start justify-between">
                       <span className="font-mono font-bold text-cb-amber text-lg">{pedido.senha}</span>
@@ -297,7 +313,28 @@ export default function Pedidos() {
                           ✓ Pago
                         </span>
                       )}
+                      {naoImpresso(pedido.id) && (
+                        <span
+                          className="text-xs font-extrabold px-2 py-0.5 rounded-full bg-yellow-400 text-zinc-900"
+                          title={erroImpressao(pedido.id) ?? "Nenhum aparelho com impressora imprimiu este pedido"}
+                        >
+                          ⚠ NÃO IMPRESSO
+                        </span>
+                      )}
                     </div>
+                    {pedido.origem === "APP" && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => void reimprimir(pedido.id)}
+                          className="text-xs border border-zinc-600 text-zinc-300 hover:bg-zinc-800 px-2.5 py-1 rounded-full"
+                        >
+                          🖨️ Reimprimir
+                        </button>
+                        {reimpressao[pedido.id] && (
+                          <span className="text-[11px] text-zinc-400">{reimpressao[pedido.id]}</span>
+                        )}
+                      </div>
+                    )}
                     {pedido.pagamento?.confirmadoManualmente && (
                       <div className="flex items-center gap-1.5">
                         <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">

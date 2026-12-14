@@ -5,6 +5,7 @@ import { TotemModoProvider } from "@/contexts/TotemModoContext";
 import BotaoCarrinhoFlutuante from "@/components/totem/BotaoCarrinhoFlutuante";
 import SessaoMesaGuard from "@/components/totem/SessaoMesaGuard";
 import DispositivoOverride from "@/components/totem/DispositivoOverride";
+import AlertaPedidosSite from "@/components/equipe/AlertaPedidosSite";
 import { COOKIE_DISPOSITIVO, ehCelular } from "@/lib/dispositivo";
 
 export const metadata: Metadata = {
@@ -32,10 +33,13 @@ export default async function TotemLayout({
               : "h-screen w-screen overflow-hidden bg-cb-bege text-cb-marrom font-sans"
           }
         >
-          <DispositivoOverride />
-          <SessaoMesaGuard />
-          {children}
-          <BotaoCarrinhoFlutuante />
+          {/* Alerta de pedido do site: só aparece em aparelho da equipe (D2 Mini), por cima da tela */}
+          <AlertaPedidosSite modo="totem">
+            <DispositivoOverride />
+            <SessaoMesaGuard />
+            {children}
+            <BotaoCarrinhoFlutuante />
+          </AlertaPedidosSite>
         </div>
       </CarrinhoProvider>
     </TotemModoProvider>

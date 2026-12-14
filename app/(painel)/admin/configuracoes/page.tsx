@@ -30,6 +30,8 @@ type Config = {
   mensagemEspera?: string;
   tempoMedioMinutos?: number;
   prefixoSenha?: string;
+  pedidoSiteImprimir?: boolean;
+  pedidoSiteAlerta?: boolean;
 };
 
 const ABAS = ["Dados", "Endereço", "Operação", "Visual"] as const;
@@ -278,6 +280,32 @@ export default function ConfiguracoesPage() {
                 onChange={e => setConfig(prev => ({ ...prev, mensagemCupom: e.target.value }))}
               />
             </div>
+
+            <h2 className="font-semibold text-cb-marrom mt-2">Pedidos do Site</h2>
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-1 w-5 h-5 accent-cb-amber"
+                checked={config.pedidoSiteImprimir ?? true}
+                onChange={e => setConfig(prev => ({ ...prev, pedidoSiteImprimir: e.target.checked }))}
+              />
+              <span className="text-sm text-cb-marrom">
+                <b>Imprimir automaticamente no D2 Mini</b>
+                <span className="block text-cb-marrom/60">Todo pedido feito pelo site sai na impressora do balcão assim que chega.</span>
+              </span>
+            </label>
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-1 w-5 h-5 accent-cb-amber"
+                checked={config.pedidoSiteAlerta ?? true}
+                onChange={e => setConfig(prev => ({ ...prev, pedidoSiteAlerta: e.target.checked }))}
+              />
+              <span className="text-sm text-cb-marrom">
+                <b>Alerta sonoro nas telas da equipe</b>
+                <span className="block text-cb-marrom/60">Aviso &quot;Novo pedido do site&quot; com som a cada 30 s até alguém tocar em Visto.</span>
+              </span>
+            </label>
           </>
         )}
 

@@ -1,0 +1,393 @@
+"use client";
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from "@/lib/supabase-web";
+import { imprimirCupomSite, impressoraLocal, moeda, type PedidoSiteCupom } from "@/lib/pedido-site-cupom";
+
+/**
+ * Pedidos do site nas telas da equipe (painel e totem do balcão):
+ * - imprime sozinho no D2 Mini (só o aparelho que tem o print server local tenta imprimir;
+ *   a reserva no banco garante uma impressão só, mesmo com várias telas abertas);
+ * - mostra o aviso "Novo pedido do site" por cima da tela, com som a cada 30 s até "Visto";
+ * - avisa falha de impressão e pedido "NÃO IMPRESSO" (2 min sem impressão).
+ * Só funciona em aparelho da equipe (sessão do painel ou cookie de aparelho): no celular do
+ * cliente a API responde 401 e nada aparece.
+ */
+
+type PedidoPendente = PedidoSiteCupom & {
+  id: string;
+  status: string;
+  impressoEm: string | null;
+  impressaoReservadaEm: string | null;
+  impressaoErro: string | null;
+  impressaoErroEm: string | null;
+  alertaVistoEm: string | null;
+};
+
+type Estado = { empresaId: string; imprimir: boolean; alerta: boolean; pedidos: PedidoPendente[] };
+
+const ATRASO_NAO_IMPRESSO_MS = 2 * 60 * 1000;
+const SOM_INTERVALO_MS = 30_000;
+const CONSULTA_MS = 15_000;
+const ESPERA_APOS_FALHA_MS = 60_000;
+const CACHE_SEM_IMPRESSORA_MS = 60_000;
+
+type Contexto = {
+  /** Pedido do site sem impressão há mais de 2 minutos (impressão automática ligada). */
+  naoImpresso: (pedidoId: string) => boolean;
+  erroImpressao: (pedidoId: string) => string | null;
+  atualizar: () => void;
+};
+
+const PedidosSiteContext = createContext<Contexto>({
+  naoImpresso: () => false,
+  erroImpressao: () => null,
+  atualizar: () => {},
+});
+
+export function usePedidosSite() {
+  return useContext(PedidosSiteContext);
+}
+
+async function postJson(url: string, corpo?: unknown) {
+  try {
+    const r = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: corpo ? JSON.stringify(corpo) : undefined,
+    });
+    return (await r.json()) as { ok: boolean; data?: Record<string, unknown>; error?: string };
+  } catch {
+    return { ok: false, error: "Sem conexão" };
+  }
+}
+
+// ── Som ─────────────────────────────────────────────────────────────────────
+let audioCtx: AudioContext | null = null;
+
+function contextoAudio(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  if (!audioCtx) {
+    const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return null;
+    audioCtx = new Ctor();
+  }
+  return audioCtx;
+}
+
+/** Toca o aviso. false = navegador bloqueou o som até alguém tocar na tela. */
+function tocarAviso(): boolean {
+  const ctx = contextoAudio();
+  if (!ctx) return false;
+  if (ctx.state !== "running") {
+    // Sem toque na tela o navegador mantém o áudio suspenso: avisa e tenta liberar
+    void ctx.resume().catch(() => {});
+    return false;
+  }
+  const notas = [880, 660, 880, 660];
+  notas.forEach((freq, i) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "square";
+    osc.frequency.value = freq;
+    const t = ctx.currentTime + i * 0.28;
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.35, t + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.26);
+  });
+  return true;
+}
+
+// ── Componente ──────────────────────────────────────────────────────────────
+export default function AlertaPedidosSite({
+  modo,
+  children,
+}: {
+  modo: "painel" | "totem";
+  children: React.ReactNode;
+}) {
+  const pathname = usePathname();
+  const [estado, setEstado] = useState<Estado | null>(null);
+  const [autorizado, setAutorizado] = useState<boolean | null>(null);
+  const [somBloqueado, setSomBloqueado] = useState(false);
+  const [enviando, setEnviando] = useState<string | null>(null);
+  const [agora, setAgora] = useState(() => Date.now());
+
+  const aparelhoRegistrado = useRef(false);
+  const processando = useRef(false);
+  const ultimaFalha = useRef(new Map<string, number>());
+  const impressora = useRef<{ existe: boolean; pronta: boolean; em: number } | null>(null);
+  const alertasTocados = useRef(new Set<string>());
+  const clienteRealtime = useRef<SupabaseClient | null>(null);
+  const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const carregar = useCallback(async () => {
+    try {
+      const r = await fetch("/api/pedidos-site", { cache: "no-store" });
+      if (r.status === 401 || r.status === 403) { setAutorizado(false); return; }
+      const d = (await r.json()) as { ok: boolean; data?: Estado };
+      if (!d.ok || !d.data) return;
+      setAutorizado(true);
+      setEstado(d.data);
+    } catch { /* sem conexão: tenta de novo na próxima consulta */ }
+  }, []);
+
+  const atualizarEmBreve = useCallback(() => {
+    if (debounce.current) clearTimeout(debounce.current);
+    debounce.current = setTimeout(() => { void carregar(); }, 600);
+  }, [carregar]);
+
+  // Painel com alguém logado: marca o aparelho como da equipe (vale também no modo totem)
+  useEffect(() => {
+    if (modo !== "painel" || aparelhoRegistrado.current) return;
+    let cancelado = false;
+    void (async () => {
+      const r = await postJson("/api/pedidos-site/aparelho");
+      if (cancelado) return;
+      if (r.ok) aparelhoRegistrado.current = true;
+      void carregar();
+    })();
+    return () => { cancelado = true; };
+  }, [modo, pathname, carregar]);
+
+  // Totem: uma consulta ao abrir (celular de cliente recebe 401 e para aqui)
+  useEffect(() => {
+    if (modo === "totem") void carregar();
+  }, [modo, carregar]);
+
+  // Consulta periódica (garantia caso o tempo real falhe)
+  useEffect(() => {
+    if (!autorizado) return;
+    const id = setInterval(() => { void carregar(); setAgora(Date.now()); }, CONSULTA_MS);
+    return () => clearInterval(id);
+  }, [autorizado, carregar]);
+
+  // Tempo real: cliente Supabase próprio, para não disputar o canal com o KDS e a tela de Pedidos
+  useEffect(() => {
+    const empresaId = estado?.empresaId;
+    if (!autorizado || !empresaId) return;
+    clienteRealtime.current ??= createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false, storageKey: "cb-alerta-pedidos-site" },
+    });
+    const sb = clienteRealtime.current;
+    const canal = sb
+      .channel(`empresa-${empresaId}`)
+      .on("broadcast", { event: "pedido:novo" }, ({ payload }) => {
+        if ((payload as { origem?: string })?.origem === "APP") atualizarEmBreve();
+      })
+      .on("broadcast", { event: "pedido-site:atualizado" }, () => atualizarEmBreve())
+      .on("broadcast", { event: "pedido:atualizado" }, () => atualizarEmBreve())
+      .subscribe();
+    return () => { void sb.removeChannel(canal); };
+  }, [autorizado, estado?.empresaId, atualizarEmBreve]);
+
+  // Libera o som no primeiro toque na tela (regra dos navegadores)
+  useEffect(() => {
+    const liberar = () => {
+      const ctx = contextoAudio();
+      if (ctx && ctx.state !== "running") void ctx.resume().then(() => setSomBloqueado(false)).catch(() => {});
+      else setSomBloqueado(false);
+    };
+    window.addEventListener("pointerdown", liberar);
+    window.addEventListener("keydown", liberar);
+    return () => {
+      window.removeEventListener("pointerdown", liberar);
+      window.removeEventListener("keydown", liberar);
+    };
+  }, []);
+
+  // ── Impressão automática (só no aparelho com o print server do D2 Mini) ──
+  const verificarImpressora = useCallback(async () => {
+    const atual = impressora.current;
+    if (atual && !atual.existe && Date.now() - atual.em < CACHE_SEM_IMPRESSORA_MS) return atual;
+    const r = await impressoraLocal();
+    impressora.current = { ...r, em: Date.now() };
+    return impressora.current;
+  }, []);
+
+  const processarFila = useCallback(async (pedidos: PedidoPendente[]) => {
+    if (processando.current) return;
+    const fila = pedidos.filter(
+      (p) => !p.impressoEm && Date.now() - (ultimaFalha.current.get(p.id) ?? 0) > ESPERA_APOS_FALHA_MS,
+    );
+    if (fila.length === 0) return;
+    processando.current = true;
+    let mudou = false;
+    try {
+      const imp = await verificarImpressora();
+      if (!imp.existe) return; // PC, celular da equipe: quem imprime é o D2 Mini
+      for (const p of fila) {
+        const reserva = await postJson(`/api/pedidos-site/${p.id}/impressao`, { acao: "reservar" });
+        if (!reserva.ok || reserva.data?.reservado !== true) continue;
+        mudou = true;
+        const res = imp.pronta
+          ? await imprimirCupomSite(p)
+          : { ok: false, erro: "Impressora interna do D2 Mini desconectada" };
+        if (res.ok) {
+          ultimaFalha.current.delete(p.id);
+          await postJson(`/api/pedidos-site/${p.id}/impressao`, { acao: "concluir" });
+        } else {
+          ultimaFalha.current.set(p.id, Date.now());
+          impressora.current = null; // verifica de novo na próxima tentativa
+          await postJson(`/api/pedidos-site/${p.id}/impressao`, { acao: "falhar", erro: res.erro });
+        }
+      }
+    } finally {
+      processando.current = false;
+      if (mudou) void carregar();
+    }
+  }, [verificarImpressora, carregar]);
+
+  useEffect(() => {
+    if (estado?.imprimir) void processarFila(estado.pedidos);
+  }, [estado, processarFila]);
+
+  // ── Alerta ──
+  const novos = useMemo(
+    () => (estado?.alerta ? estado.pedidos.filter((p) => !p.alertaVistoEm && ["RECEBIDO", "EM_PREPARO", "PRONTO"].includes(p.status)) : []),
+    [estado],
+  );
+  const falhas = useMemo(
+    () => (estado?.imprimir ? estado.pedidos.filter((p) => !p.impressoEm && p.impressaoErro) : []),
+    [estado],
+  );
+  const alertaAtivo = novos.length > 0 || falhas.length > 0;
+
+  // Toca na chegada de cada pedido novo (ou nova falha) e repete a cada 30 s enquanto houver alerta.
+  // A chave é texto: a consulta a cada 15 s recria as listas, mas não reinicia o intervalo do som.
+  const chaveAlerta = [...novos.map((p) => `n:${p.id}`), ...falhas.map((p) => `f:${p.id}:${p.impressaoErroEm}`)].join("|");
+  useEffect(() => {
+    if (!chaveAlerta) return;
+    const chaves = chaveAlerta.split("|");
+    if (chaves.some((c) => !alertasTocados.current.has(c))) {
+      chaves.forEach((c) => alertasTocados.current.add(c));
+      setSomBloqueado(!tocarAviso());
+    }
+    const id = setInterval(() => setSomBloqueado(!tocarAviso()), SOM_INTERVALO_MS);
+    return () => clearInterval(id);
+  }, [chaveAlerta]);
+
+  const marcarVisto = useCallback(async (id: string) => {
+    setEnviando(id);
+    await postJson(`/api/pedidos-site/${id}/visto`);
+    setEnviando(null);
+    void carregar();
+  }, [carregar]);
+
+  const tentarDeNovo = useCallback((id: string) => {
+    ultimaFalha.current.delete(id);
+    impressora.current = null;
+    if (estado) void processarFila(estado.pedidos);
+  }, [estado, processarFila]);
+
+  const dispensarFalha = useCallback(async (id: string) => {
+    setEnviando(id);
+    await postJson(`/api/pedidos-site/${id}/impressao`, { acao: "dispensar" });
+    setEnviando(null);
+    void carregar();
+  }, [carregar]);
+
+  const contexto = useMemo<Contexto>(() => {
+    const porId = new Map((estado?.pedidos ?? []).map((p) => [p.id, p]));
+    return {
+      naoImpresso: (id) => {
+        const p = porId.get(id);
+        return !!(estado?.imprimir && p && !p.impressoEm && agora - new Date(p.criadoEm).getTime() > ATRASO_NAO_IMPRESSO_MS);
+      },
+      erroImpressao: (id) => {
+        const p = porId.get(id);
+        return p && !p.impressoEm ? p.impressaoErro : null;
+      },
+      atualizar: () => { void carregar(); },
+    };
+  }, [estado, agora, carregar]);
+
+  function situacaoImpressao(p: PedidoPendente): { texto: string; cor: string } | null {
+    if (!estado?.imprimir) return null;
+    if (p.impressoEm) return { texto: "🖨 Impresso", cor: "text-green-200" };
+    if (p.impressaoErro) return { texto: `⚠ Falha na impressão: ${p.impressaoErro}`, cor: "text-yellow-200 font-bold" };
+    if (agora - new Date(p.criadoEm).getTime() > ATRASO_NAO_IMPRESSO_MS)
+      return { texto: "⚠ NÃO IMPRESSO — abra o sistema no D2 Mini", cor: "text-yellow-200 font-bold" };
+    return { texto: "🖨 Imprimindo no D2 Mini…", cor: "text-white/80" };
+  }
+
+  return (
+    <PedidosSiteContext.Provider value={contexto}>
+      {children}
+      {alertaAtivo && (
+        <div className="pointer-events-none fixed inset-x-0 top-0 z-[2147483000] flex justify-center p-3">
+          <div className="pointer-events-auto w-full max-w-xl flex flex-col gap-2" role="alert" aria-live="assertive">
+            {novos.slice(0, 3).map((p) => {
+              const imp = situacaoImpressao(p);
+              return (
+                <div key={p.id} className="rounded-2xl bg-red-600 text-white shadow-2xl ring-4 ring-red-300/60 p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-lg font-extrabold leading-tight">🔔 Novo pedido do site — {p.senha}</p>
+                      <p className="text-sm mt-1 truncate">
+                        {p.cliente?.nome ?? "Cliente"} · {p.itens.reduce((s, i) => s + i.quantidade, 0)} item(ns)
+                      </p>
+                      <p className="text-sm font-bold mt-0.5">
+                        {p.pagoOnline ? "✓ PAGO ONLINE" : `A COBRAR — ${moeda(p.total)}`}
+                      </p>
+                      {imp && <p className={`text-xs mt-1 ${imp.cor}`}>{imp.texto}</p>}
+                    </div>
+                    <button
+                      onClick={() => void marcarVisto(p.id)}
+                      disabled={enviando === p.id}
+                      className="shrink-0 bg-white text-red-700 font-extrabold text-base px-5 py-3 rounded-xl active:scale-95 disabled:opacity-60"
+                    >
+                      {enviando === p.id ? "…" : "Visto"}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+            {novos.length > 3 && (
+              <div className="rounded-xl bg-red-700 text-white text-sm font-bold px-4 py-2 text-center">
+                + {novos.length - 3} pedido(s) do site aguardando
+              </div>
+            )}
+            {falhas
+              .filter((f) => !novos.some((n) => n.id === f.id))
+              .slice(0, 3)
+              .map((p) => (
+                <div key={p.id} className="rounded-2xl bg-amber-500 text-zinc-900 shadow-2xl p-4">
+                  <p className="font-extrabold">⚠ Pedido do site {p.senha} NÃO foi impresso</p>
+                  <p className="text-sm mt-0.5">{p.impressaoErro} — verifique papel e impressora do D2 Mini.</p>
+                  <div className="flex gap-2 mt-2">
+                    <button
+                      onClick={() => tentarDeNovo(p.id)}
+                      className="bg-zinc-900 text-white text-sm font-bold px-4 py-2 rounded-lg active:scale-95"
+                    >
+                      Tentar de novo
+                    </button>
+                    <button
+                      onClick={() => void dispensarFalha(p.id)}
+                      disabled={enviando === p.id}
+                      className="bg-white/70 text-zinc-900 text-sm font-bold px-4 py-2 rounded-lg active:scale-95 disabled:opacity-60"
+                    >
+                      Parar aviso (já atendido)
+                    </button>
+                  </div>
+                </div>
+              ))}
+            {somBloqueado && (
+              <button
+                onClick={() => setSomBloqueado(!tocarAviso())}
+                className="self-center rounded-full bg-zinc-900 text-white text-xs font-bold px-4 py-2 shadow-lg"
+              >
+                🔇 Toque aqui para ativar o som do aviso
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </PedidosSiteContext.Provider>
+  );
+}
