@@ -98,6 +98,19 @@ export default function Pedidos() {
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
   const { naoImpresso, erroImpressao, atualizar: atualizarPedidosSite } = usePedidosSite();
   const [reimpressao, setReimpressao] = useState<Record<string, string>>({});
+  // Pedido aberto pelo "Ver pedido" do alerta (?pedido=ID): destaca e rola até o cartão
+  const [destaque, setDestaque] = useState<string | null>(null);
+  useEffect(() => {
+    const inicial = new URLSearchParams(window.location.search).get("pedido");
+    if (inicial) setDestaque(inicial);
+    const ouvir = (e: Event) => setDestaque((e as CustomEvent<string>).detail);
+    window.addEventListener("cb:ver-pedido", ouvir);
+    return () => window.removeEventListener("cb:ver-pedido", ouvir);
+  }, []);
+  useEffect(() => {
+    if (!destaque) return;
+    document.getElementById(`pedido-${destaque}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [destaque, pedidos]);
 
   // Pedido do site: limpa a marca de impresso e o D2 Mini imprime nova via na próxima verificação
   const reimprimir = useCallback(async (pedidoId: string) => {
@@ -291,7 +304,8 @@ export default function Pedidos() {
                 {pedidosDaColuna(col.status).map((pedido) => (
                   <div
                     key={pedido.id}
-                    className={`bg-zinc-900 border rounded-xl p-4 flex flex-col gap-3 ${naoImpresso(pedido.id) ? "border-yellow-400 ring-2 ring-yellow-400" : "border-zinc-700"}`}
+                    id={`pedido-${pedido.id}`}
+                    className={`bg-zinc-900 border rounded-xl p-4 flex flex-col gap-3 ${naoImpresso(pedido.id) ? "border-yellow-400 ring-2 ring-yellow-400" : "border-zinc-700"} ${destaque === pedido.id ? "outline outline-4 outline-cb-amber" : ""}`}
                   >
                     <div className="flex items-start justify-between">
                       <span className="font-mono font-bold text-cb-amber text-lg">{pedido.senha}</span>

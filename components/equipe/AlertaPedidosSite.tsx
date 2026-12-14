@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "@/lib/supabase-web";
 import { imprimirCupomSite, impressoraLocal, moeda, type PedidoSiteCupom } from "@/lib/pedido-site-cupom";
@@ -112,6 +112,7 @@ export default function AlertaPedidosSite({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const [estado, setEstado] = useState<Estado | null>(null);
   const [autorizado, setAutorizado] = useState<boolean | null>(null);
   const [somBloqueado, setSomBloqueado] = useState(false);
@@ -279,6 +280,19 @@ export default function AlertaPedidosSite({
     void carregar();
   }, [carregar]);
 
+  // "Ver pedido": confirma o alerta e abre o pedido na tela de Pedidos.
+  // No totem abre em outra aba, para não perder a compra que está em andamento na tela.
+  const verPedido = useCallback(async (id: string) => {
+    const url = `/pedidos?pedido=${encodeURIComponent(id)}`;
+    if (modo === "totem") window.open(url, "_blank", "noopener");
+    else {
+      router.push(url);
+      // Se a tela de Pedidos já estiver aberta, ela só destaca o pedido
+      window.dispatchEvent(new CustomEvent("cb:ver-pedido", { detail: id }));
+    }
+    await marcarVisto(id);
+  }, [modo, router, marcarVisto]);
+
   const tentarDeNovo = useCallback((id: string) => {
     ultimaFalha.current.delete(id);
     impressora.current = null;
@@ -309,11 +323,11 @@ export default function AlertaPedidosSite({
 
   function situacaoImpressao(p: PedidoPendente): { texto: string; cor: string } | null {
     if (!estado?.imprimir) return null;
-    if (p.impressoEm) return { texto: "🖨 Impresso", cor: "text-green-200" };
-    if (p.impressaoErro) return { texto: `⚠ Falha na impressão: ${p.impressaoErro}`, cor: "text-yellow-200 font-bold" };
+    if (p.impressoEm) return { texto: "🖨 Impresso", cor: "text-green-700" };
+    if (p.impressaoErro) return { texto: `⚠ Falha na impressão: ${p.impressaoErro}`, cor: "text-red-700 font-bold" };
     if (agora - new Date(p.criadoEm).getTime() > ATRASO_NAO_IMPRESSO_MS)
-      return { texto: "⚠ NÃO IMPRESSO — abra o sistema no D2 Mini", cor: "text-yellow-200 font-bold" };
-    return { texto: "🖨 Imprimindo no D2 Mini…", cor: "text-white/80" };
+      return { texto: "⚠ NÃO IMPRESSO — abra o sistema no D2 Mini", cor: "text-red-700 font-bold" };
+    return { texto: "🖨 Imprimindo no D2 Mini…", cor: "text-zinc-500" };
   }
 
   return (
@@ -322,35 +336,57 @@ export default function AlertaPedidosSite({
       {alertaAtivo && (
         <div className="pointer-events-none fixed inset-x-0 top-0 z-[2147483000] flex justify-center p-3">
           <div className="pointer-events-auto w-full max-w-xl flex flex-col gap-2" role="alert" aria-live="assertive">
-            {novos.slice(0, 3).map((p) => {
-              const imp = situacaoImpressao(p);
-              return (
-                <div key={p.id} className="rounded-2xl bg-red-600 text-white shadow-2xl ring-4 ring-red-300/60 p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-lg font-extrabold leading-tight">🔔 Novo pedido do site — {p.senha}</p>
-                      <p className="text-sm mt-1 truncate">
-                        {p.cliente?.nome ?? "Cliente"} · {p.itens.reduce((s, i) => s + i.quantidade, 0)} item(ns)
-                      </p>
-                      <p className="text-sm font-bold mt-0.5">
-                        {p.pagoOnline ? "✓ PAGO ONLINE" : `A COBRAR — ${moeda(p.total)}`}
-                      </p>
-                      {imp && <p className={`text-xs mt-1 ${imp.cor}`}>{imp.texto}</p>}
-                    </div>
-                    <button
-                      onClick={() => void marcarVisto(p.id)}
-                      disabled={enviando === p.id}
-                      className="shrink-0 bg-white text-red-700 font-extrabold text-base px-5 py-3 rounded-xl active:scale-95 disabled:opacity-60"
-                    >
-                      {enviando === p.id ? "…" : "Visto"}
-                    </button>
-                  </div>
+            {novos.length > 0 && (
+              <div className="rounded-2xl bg-red-600 text-white shadow-2xl ring-4 ring-red-300/60 overflow-hidden">
+                <div className="px-4 pt-3 pb-2 flex items-center justify-between gap-2">
+                  <p className="text-lg font-extrabold">
+                    🔔 {novos.length === 1 ? "Novo pedido do site" : `${novos.length} novos pedidos do site`}
+                  </p>
                 </div>
-              );
-            })}
-            {novos.length > 3 && (
-              <div className="rounded-xl bg-red-700 text-white text-sm font-bold px-4 py-2 text-center">
-                + {novos.length - 3} pedido(s) do site aguardando
+                <div className="max-h-[60vh] overflow-y-auto flex flex-col gap-2 px-3 pb-3">
+                  {novos.map((p) => {
+                    const imp = situacaoImpressao(p);
+                    const itens = p.itens.map((i) => `${i.quantidade}x ${i.produto.nome}`);
+                    return (
+                      <div key={p.id} className="rounded-xl bg-white text-zinc-900 p-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-2xl font-extrabold leading-none text-red-700">{p.senha}</p>
+                            <p className="text-sm font-semibold mt-1 truncate">{p.cliente?.nome ?? "Cliente do site"}</p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="text-lg font-extrabold">{moeda(p.total)}</p>
+                            <span className={`inline-block text-xs font-extrabold px-2 py-0.5 rounded-full ${
+                              p.pagoOnline ? "bg-green-600 text-white" : "bg-amber-400 text-zinc-900"
+                            }`}>
+                              {p.pagoOnline ? "PAGO ONLINE" : "A COBRAR"}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="text-sm text-zinc-700 mt-2 line-clamp-2">
+                          {itens.slice(0, 4).join(" · ")}{itens.length > 4 ? ` · +${itens.length - 4}` : ""}
+                        </p>
+                        {imp && <p className={`text-xs mt-1 ${imp.cor}`}>{imp.texto}</p>}
+                        <div className="flex gap-2 mt-3">
+                          <button
+                            onClick={() => void verPedido(p.id)}
+                            disabled={enviando === p.id}
+                            className="flex-1 bg-zinc-900 text-white font-bold py-2.5 rounded-lg active:scale-95 disabled:opacity-60"
+                          >
+                            Ver pedido
+                          </button>
+                          <button
+                            onClick={() => void marcarVisto(p.id)}
+                            disabled={enviando === p.id}
+                            className="flex-1 bg-red-600 text-white font-extrabold py-2.5 rounded-lg active:scale-95 disabled:opacity-60"
+                          >
+                            {enviando === p.id ? "…" : "Visto"}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
             {falhas

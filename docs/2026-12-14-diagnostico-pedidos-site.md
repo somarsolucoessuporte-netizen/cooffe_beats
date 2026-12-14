@@ -129,7 +129,11 @@ Autorizada pelo item 2. Publicada na `main` no commit `8785bc2`.
 - **Telas** (`components/equipe/AlertaPedidosSite.tsx`, montado nos layouts do painel e do totem):
   - Imprime sozinho no D2 Mini pelo print server local (`localhost:9100`, o mesmo das comandas). Só o aparelho que tem o print server tenta imprimir; PC e celular não.
   - Cupom: faixa "PEDIDO DO SITE" e "A COBRAR - R$ X,XX" ou "PAGO ONLINE" em negrito no topo; senha; nome; WhatsApp; horário do pedido; chegada prevista; observação do pedido; itens com adicionais e observações; total; forma de pagamento.
-  - Alerta vermelho "🔔 Novo pedido do site — CB-XXX" por cima de qualquer tela da equipe, sem fechar o que está aberto. Toca um som na chegada e a cada 30 s até alguém tocar em **Visto**.
+  - **Popup "Novo pedido do site"** por cima de qualquer tela da equipe, sem fechar nem apagar o que está aberto. Mostra senha, nome do cliente, valor, situação ("PAGO ONLINE" ou "A COBRAR"), resumo dos itens e a situação da impressão.
+    - Toca um som ao abrir e repete a cada 30 s até alguém tocar em **Ver pedido** ou **Visto**. Os dois botões registram quem confirmou e quando (`alertaVistoPor` e `alertaVistoEm`).
+    - Vários pedidos ficam empilhados num popup só ("3 novos pedidos do site"), com a lista.
+    - **Ver pedido** abre a tela de Pedidos com o cartão destacado (`/pedidos?pedido=ID`). No totem, abre em **outra aba**, para o atendente voltar exatamente onde estava; ali a tela de Pedidos pede login se o aparelho não estiver logado.
+    - O popup não aparece no celular do cliente, no visor `/fila` nem no cardápio `/menu`: só é montado no painel e no totem, e só aparece em aparelho da equipe.
   - Falha de impressão (sem resposta da impressora ou impressora desconectada): aviso laranja com som, nova tentativa automática a cada 60 s, e os botões "Tentar de novo" e "Parar aviso (já atendido)".
   - KDS e Pedidos: o cartão fica destacado com **⚠ NÃO IMPRESSO** quando passam 2 minutos sem impressão. A tela de Pedidos ganhou **🖨️ Reimprimir** nos pedidos do site.
   - O KDS deixou de imprimir sozinho os pedidos online pagos: isso agora é feito pelo componente acima, com controle no banco. O botão 🖨️ manual do KDS e as comandas do totem não mudaram.
