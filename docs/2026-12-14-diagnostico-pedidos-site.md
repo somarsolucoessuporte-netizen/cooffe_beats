@@ -168,3 +168,39 @@ Com o D2 Mini ligado, depois de abrir o painel nele uma vez, faça um pedido pel
 3. tocar em "Visto" faz o alerta sumir em todas as telas.
 
 Repita com um pagamento online para conferir a faixa "PAGO ONLINE".
+
+---
+
+## Ajuste (14/12/2026) — D2 Mini sem login: zero configuração
+
+Commit: _ver abaixo_.
+
+### Verificação (só leitura)
+
+- O totem funciona sem login. As rotas do totem (`/api/pedidos`, `/api/caixa/status`, pagamentos) são públicas, e a empresa vem de `NEXT_PUBLIC_EMPRESA_ID`.
+- O tempo real usa a chave pública do Supabase no canal `empresa-{id}`. As comandas saem pelo navegador do D2 Mini em `http://localhost:9100/print`.
+- Não existe chave nem identificação de dispositivo. O cookie `cb_dispositivo` só escolhe o layout (totem ou celular).
+- A tela inicial do totem (`/`), onde o D2 Mini fica parado, estava fora do layout do totem e não recebia o alerta.
+
+### O que mudou
+
+- `lib/pedido-site.ts` (`autorizarEquipe`): sem sessão e sem cookie de aparelho, o acesso passa a ser o da **tela do totem**, com o mesmo acesso público que o totem já usa. A versão anterior respondia 401 nesse caso.
+- **Totem: dados limitados.** `GET /api/pedidos-site` devolve só senha, **primeiro nome**, itens (com adicionais e observação do item), valor e situação (PAGO ONLINE ou A COBRAR), além dos horários e do estado da impressão. Nunca devolve telefone, e-mail, observação geral do pedido nem forma de pagamento. A sessão do painel continua recebendo tudo.
+- **Totem: ações limitadas.** Só pode marcar "Visto" e "impresso" (reservar, concluir, falhar, dispensar), e "OK" e "impresso" dos avisos. "Reimprimir" continua exigindo login. Nenhuma outra tela ou rota do ADM foi aberta.
+- **Cupom:** a linha de WhatsApp só sai quando quem imprime tem login; no totem, não sai.
+- **Tela inicial do totem (`/`)** e todas as telas do totem montam o alerta. Em celular (layout mobile do totem), nada é montado.
+- **Som:** é liberado no primeiro toque normal na tela. O botão "toque aqui para ativar o som" foi removido.
+- A proteção contra impressão em dobro (reserva atômica no banco) foi mantida.
+- "Ver pedido" no totem abre `/pedidos` em outra aba, que pede o login do ADM.
+
+### Como desligar
+
+As mesmas caixas de antes: **Admin → Configurações → Operação → Pedidos do Site**. Elas valem também para o totem, em até 15 s.
+
+### O que pode quebrar
+
+- **Rota pública:** quem souber o endereço `/api/pedidos-site` vê os pedidos do site em andamento das últimas 12 h (senha, primeiro nome, itens, valor e situação). Também pode marcar um pedido como visto ou impresso, o que suprimiria o alerta ou a impressão daquele pedido. Pedidos e pagamentos não são alterados. É o mesmo nível de proteção do resto do totem.
+- **Cupom do totem:** sai sem WhatsApp e sem a observação geral do pedido.
+- **Tela inicial (`/`):** passa a consultar o servidor a cada 15 s.
+- **D2 Mini identificado como celular:** se isso acontecer, ou com `?dispositivo=celular`, o alerta não aparece. Para corrigir, abrir `?dispositivo=totem` uma vez.
+- **Som depois de reiniciar:** se o totem reiniciar e ninguém tocar na tela, o popup aparece sem som até o primeiro toque.

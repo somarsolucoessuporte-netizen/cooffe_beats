@@ -58,7 +58,8 @@ export function montarCupomSite(p: PedidoSiteCupom) {
   const faixa = p.pagoOnline ? "PAGO ONLINE" : `A COBRAR - ${moeda(p.total)}`;
   const linhasCliente = [
     p.cliente?.nome ?? "Cliente do site",
-    `WhatsApp: ${whatsapp(p.cliente?.whatsapp)}`,
+    // O totem (sem login) não recebe telefone: a linha só sai quando o aparelho é da equipe
+    ...(p.cliente?.whatsapp ? [`WhatsApp: ${whatsapp(p.cliente.whatsapp)}`] : []),
     `Pedido feito: ${hora(p.criadoEm)}`,
     ...(p.previsaoChegada ? [`Chegada prevista: ${hora(p.previsaoChegada)}`] : []),
     ...(p.observacao ? [`OBS DO PEDIDO: ${p.observacao}`] : []),

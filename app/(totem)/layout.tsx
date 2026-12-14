@@ -33,8 +33,8 @@ export default async function TotemLayout({
               : "h-screen w-screen overflow-hidden bg-cb-bege text-cb-marrom font-sans"
           }
         >
-          {/* Alerta de pedido do site: só aparece em aparelho da equipe (D2 Mini), por cima da tela */}
-          <AlertaPedidosSite modo="totem">
+          {/* Alerta e impressão dos pedidos do site no totem do balcão (sem login), por cima da tela; nunca no celular */}
+          <AlertaPedidosSite modo="totem" celular={mobile}>
             <DispositivoOverride />
             <SessaoMesaGuard />
             {children}

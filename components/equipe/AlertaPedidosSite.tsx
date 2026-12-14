@@ -12,8 +12,8 @@ import { imprimirAvisoEquipe, imprimirCupomSite, impressoraLocal, moeda, type Pe
  *   a reserva no banco garante uma impressão só, mesmo com várias telas abertas);
  * - mostra o aviso "Novo pedido do site" por cima da tela, com som a cada 30 s até "Visto";
  * - avisa falha de impressão e pedido "NÃO IMPRESSO" (2 min sem impressão).
- * Só funciona em aparelho da equipe (sessão do painel ou cookie de aparelho): no celular do
- * cliente a API responde 401 e nada aparece.
+ * Funciona sem login na tela do totem (mesmo acesso público que o totem já usa), recebendo só
+ * o necessário para o popup e o cupom. Em celular (layout mobile do totem) não é montado.
  */
 
 type PedidoPendente = PedidoSiteCupom & {
@@ -113,16 +113,19 @@ function tocarAviso(): boolean {
 // ── Componente ──────────────────────────────────────────────────────────────
 export default function AlertaPedidosSite({
   modo,
+  celular = false,
   children,
 }: {
   modo: "painel" | "totem";
+  /** Celular de cliente (layout mobile do totem): nada de alerta, consulta ou impressão. */
+  celular?: boolean;
   children: React.ReactNode;
 }) {
+
   const pathname = usePathname();
   const router = useRouter();
   const [estado, setEstado] = useState<Estado | null>(null);
   const [autorizado, setAutorizado] = useState<boolean | null>(null);
-  const [somBloqueado, setSomBloqueado] = useState(false);
   const [enviando, setEnviando] = useState<string | null>(null);
   const [agora, setAgora] = useState(() => Date.now());
   const [avisosFechados, setAvisosFechados] = useState<Set<string>>(() => new Set());
@@ -153,7 +156,7 @@ export default function AlertaPedidosSite({
 
   // Painel com alguém logado: marca o aparelho como da equipe (vale também no modo totem)
   useEffect(() => {
-    if (modo !== "painel" || aparelhoRegistrado.current) return;
+    if (celular || modo !== "painel" || aparelhoRegistrado.current) return;
     let cancelado = false;
     void (async () => {
       const r = await postJson("/api/pedidos-site/aparelho");
@@ -162,12 +165,12 @@ export default function AlertaPedidosSite({
       void carregar();
     })();
     return () => { cancelado = true; };
-  }, [modo, pathname, carregar]);
+  }, [celular, modo, pathname, carregar]);
 
-  // Totem: uma consulta ao abrir (celular de cliente recebe 401 e para aqui)
+  // Totem: consulta ao abrir, sem login
   useEffect(() => {
-    if (modo === "totem") void carregar();
-  }, [modo, carregar]);
+    if (!celular && modo === "totem") void carregar();
+  }, [celular, modo, carregar]);
 
   // Consulta periódica (garantia caso o tempo real falhe)
   useEffect(() => {
@@ -195,12 +198,11 @@ export default function AlertaPedidosSite({
     return () => { void sb.removeChannel(canal); };
   }, [autorizado, estado?.empresaId, atualizarEmBreve]);
 
-  // Libera o som no primeiro toque na tela (regra dos navegadores)
+  // Libera o som no primeiro toque normal do atendente na tela (regra dos navegadores), sem aviso extra
   useEffect(() => {
     const liberar = () => {
       const ctx = contextoAudio();
-      if (ctx && ctx.state !== "running") void ctx.resume().then(() => setSomBloqueado(false)).catch(() => {});
-      else setSomBloqueado(false);
+      if (ctx && ctx.state !== "running") void ctx.resume().catch(() => {});
     };
     window.addEventListener("pointerdown", liberar);
     window.addEventListener("keydown", liberar);
@@ -322,9 +324,9 @@ export default function AlertaPedidosSite({
     const chaves = chaveAlerta.split("|");
     if (chaves.some((c) => !alertasTocados.current.has(c))) {
       chaves.forEach((c) => alertasTocados.current.add(c));
-      setSomBloqueado(!tocarAviso());
+      tocarAviso();
     }
-    const id = setInterval(() => setSomBloqueado(!tocarAviso()), SOM_INTERVALO_MS);
+    const id = setInterval(() => tocarAviso(), SOM_INTERVALO_MS);
     return () => clearInterval(id);
   }, [chaveAlerta]);
 
@@ -482,14 +484,6 @@ export default function AlertaPedidosSite({
                   </div>
                 </div>
               ))}
-            {somBloqueado && (
-              <button
-                onClick={() => setSomBloqueado(!tocarAviso())}
-                className="self-center rounded-full bg-zinc-900 text-white text-xs font-bold px-4 py-2 shadow-lg"
-              >
-                🔇 Toque aqui para ativar o som do aviso
-              </button>
-            )}
           </div>
         </div>
       )}

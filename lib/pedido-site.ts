@@ -20,7 +20,12 @@ const JANELA_HORAS = 12;
 export const RESERVA_SEGUNDOS = 45;
 const STATUS_ATIVOS = ["RECEBIDO", "EM_PREPARO", "PRONTO"] as const;
 
-type Equipe = { empresaId: string; quem: string; sessao: boolean };
+/**
+ * completo = sessão do painel ou aparelho da equipe (cookie).
+ * Sem nenhum dos dois é a tela do totem, que funciona sem login como o resto do totem:
+ * recebe só o necessário para o popup e o cupom e só pode marcar "Visto" e "impresso".
+ */
+type Equipe = { empresaId: string; quem: string; sessao: boolean; completo: boolean };
 
 function segredo(): string {
   const s = process.env.NEXTAUTH_SECRET;
@@ -54,22 +59,25 @@ function lerCookieAparelho(valor: string | undefined): { empresaId: string; nome
   }
 }
 
-/** Sessão do painel ou aparelho da equipe. null = não autorizado. */
+/** Sessão do painel, aparelho da equipe ou tela do totem (sem login). null = empresa não configurada. */
 export async function autorizarEquipe(): Promise<Equipe | null> {
   const session = await getServerSession(authOptions);
   const user = session?.user as { empresaId?: string; name?: string | null; email?: string | null } | undefined;
   if (user?.empresaId) {
-    return { empresaId: user.empresaId, quem: user.name || user.email || "Equipe", sessao: true };
+    return { empresaId: user.empresaId, quem: user.name || user.email || "Equipe", sessao: true, completo: true };
   }
   const aparelho = lerCookieAparelho((await cookies()).get(COOKIE_APARELHO)?.value);
   if (aparelho) {
-    return { empresaId: aparelho.empresaId, quem: `Aparelho do balcão${aparelho.nome ? ` (${aparelho.nome})` : ""}`, sessao: false };
+    return { empresaId: aparelho.empresaId, quem: `Aparelho do balcão${aparelho.nome ? ` (${aparelho.nome})` : ""}`, sessao: false, completo: true };
   }
+  // Tela do totem: mesmo acesso sem login que o totem já usa (empresa fixa do ambiente)
+  const empresaTotem = process.env.NEXT_PUBLIC_EMPRESA_ID;
+  if (empresaTotem) return { empresaId: empresaTotem, quem: "Totem do balcão", sessao: false, completo: false };
   return null;
 }
 
 /** Pedidos do site que ainda precisam de impressão ou de "Visto". */
-export async function listarPendentes(empresaId: string) {
+export async function listarPendentes(empresaId: string, completo: boolean) {
   const desde = new Date(Date.now() - JANELA_HORAS * 60 * 60 * 1000);
   const agora = new Date();
   const [config, pedidos, avisos] = await Promise.all([
@@ -125,12 +133,25 @@ export async function listarPendentes(empresaId: string) {
     imprimir: config?.pedidoSiteImprimir ?? true,
     alerta:   config?.pedidoSiteAlerta ?? true,
     avisos,
-    pedidos:  pedidos.map((p) => ({
-      ...p,
-      total: Number(p.total),
-      pagoOnline: p.pago || p.pagamento?.status === "APROVADO",
-    })),
+    pedidos:  pedidos.map((p) => {
+      const pagoOnline = p.pago || p.pagamento?.status === "APROVADO";
+      const { cliente, pagamento, observacao, pago, ...resto } = p;
+      void pago;
+      return {
+        ...resto,
+        total: Number(p.total),
+        pagoOnline,
+        // Totem sem login: só primeiro nome; nunca telefone, observação livre ou forma de pagamento
+        cliente:    completo ? cliente : { nome: primeiroNome(cliente?.nome), whatsapp: null },
+        observacao: completo ? observacao : null,
+        pagamento:  completo ? pagamento : null,
+      };
+    }),
   };
+}
+
+function primeiroNome(nome: string | null | undefined): string {
+  return (nome ?? "").trim().split(/\s+/)[0] || "Cliente";
 }
 
 /** Avisa as outras telas da equipe que o estado de um pedido do site mudou. */

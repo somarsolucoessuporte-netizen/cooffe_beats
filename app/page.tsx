@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { playClick } from "@/lib/sounds";
+import AlertaPedidosSite from "@/components/equipe/AlertaPedidosSite";
+import { COOKIE_DISPOSITIVO, ehCelular } from "@/lib/dispositivo";
 
 const MUSICAS = [
   "/nastelbom-deep-house-351574.mp3",
@@ -22,7 +24,22 @@ const PARTICLES = [
   { top: "35%", left: "3%",  size: 5, dur: "7.5s", delay: "2s" },
 ];
 
+// Tela inicial do totem (onde o D2 Mini fica parado): também recebe o alerta dos pedidos do site.
+// Em celular não monta o alerta (mesma regra do layout do totem).
 export default function Home() {
+  const [celular, setCelular] = useState<boolean | null>(null);
+  useEffect(() => {
+    const cookie = (document.cookie.match(new RegExp(COOKIE_DISPOSITIVO + "=([^;]+)")) || [])[1];
+    setCelular(ehCelular(navigator.userAgent, cookie));
+  }, []);
+  return (
+    <AlertaPedidosSite modo="totem" celular={celular !== false}>
+      <TelaInicial />
+    </AlertaPedidosSite>
+  );
+}
+
+function TelaInicial() {
   const router = useRouter();
   const [fase, setFase] = useState(0);
   const [logoError, setLogoError] = useState(false);
