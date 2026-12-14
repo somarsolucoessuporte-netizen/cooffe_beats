@@ -173,7 +173,7 @@ Repita com um pagamento online para conferir a faixa "PAGO ONLINE".
 
 ## Ajuste (14/12/2026) — D2 Mini sem login: zero configuração
 
-Commit: _ver abaixo_.
+Commit: `8ba7430`.
 
 ### Verificação (só leitura)
 
